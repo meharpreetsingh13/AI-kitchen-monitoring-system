@@ -25,15 +25,6 @@ from skimage.feature import hog, local_binary_pattern
 # ── Config (mirrors grocery_classifier.py) ──────────────────────────────────
 IMAGE_SIZE = (128, 128)
 
-HOG_PARAMS = {
-    "orientations": 9,
-    "pixels_per_cell": (4, 4),
-    "cells_per_block": (2, 2),
-    "block_norm": "L2-Hys",
-    "visualize": False,
-    "channel_axis": None,
-}
-COLOR_BINS = 64
 
 # ── Gas Configuration ────────────────────────────────────────────────────────
 GAS_IMG_SIZE = (128, 128)
@@ -133,30 +124,27 @@ def _preprocess(img_array: np.ndarray) -> np.ndarray:
 
 
 def _extract(img: np.ndarray) -> np.ndarray:
-    """Extract updated HOG + color histogram + LBP + edge density features."""
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) / 255.0
-
-    hog_feat = hog(gray, **HOG_PARAMS)
-
-    rgb = []
-    for i in range(3):
-        rgb.extend(cv2.calcHist([img], [i], None, [COLOR_BINS], [0, 256]).flatten())
-    rgb = np.array(rgb) / (np.sum(rgb) + 1e-6)
-
+    """Colour (hue/saturation histograms, full image + centre crop, Lab stats)
+    + multi-scale uniform LBP texture. ~330 dims."""
     hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    hsv_feat = []
-    for i in range(3):
-        hsv_feat.extend(cv2.calcHist([hsv], [i], None, [COLOR_BINS], [0, 256]).flatten())
-    hsv_feat = np.array(hsv_feat) / (np.sum(hsv_feat) + 1e-6)
+    hs = cv2.calcHist([hsv], [0, 1], None, [18, 8], [0, 180, 0, 256]).flatten()
+    v = cv2.calcHist([hsv], [2], None, [8], [0, 256]).flatten()
+    centre = hsv[32:96, 32:96]
+    hs_c = cv2.calcHist([centre], [0, 1], None, [18, 8], [0, 180, 0, 256]).flatten()
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(np.float32)
 
-    lbp = local_binary_pattern(gray, 8, 1, "uniform")
-    lbp_hist, _ = np.histogram(lbp.ravel(), bins=32, range=(0, 256))
-    lbp_hist = lbp_hist / (np.sum(lbp_hist) + 1e-6)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    lbp1 = local_binary_pattern(gray, 8, 1, "uniform")
+    h1, _ = np.histogram(lbp1, bins=10, range=(0, 10))
+    lbp2 = local_binary_pattern(gray, 16, 2, "uniform")
+    h2, _ = np.histogram(lbp2, bins=18, range=(0, 18))
 
-    edges = cv2.Canny((gray * 255).astype(np.uint8), 100, 200)
-    edge_density = np.sum(edges) / (128 * 128)
-
-    return np.hstack([hog_feat, rgb, hsv_feat, lbp_hist, [edge_density]])
+    norm = lambda a: a / (a.sum() + 1e-6)
+    return np.hstack([
+        norm(hs), norm(v), norm(hs_c),
+        lab.mean(0) / 255, lab.std(0) / 255,
+        norm(h1.astype(np.float32)), norm(h2.astype(np.float32)),
+    ])
 
 
 # ── Hierarchical Inference ───────────────────────────────────────────────────
